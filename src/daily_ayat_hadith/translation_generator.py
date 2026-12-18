@@ -66,6 +66,34 @@ class WhatsAppCaptions(BaseModel):
 class TranslationGenerator:
     """AI-powered translation generator using Pydantic AI with automatic API key rotation."""
 
+    @staticmethod
+    def _normalize_model_text(text: Optional[str]) -> Optional[str]:
+        """Normalize escape sequences emitted literally inside structured text.
+
+        Some model/provider combinations return quote escapes as part of the
+        field value (``\\\"``) instead of returning a quote character.  The
+        structured-output parser then correctly preserves that literal value,
+        which would otherwise be printed in the final image.
+        """
+        if text is None:
+            return None
+        return text.replace('\\\"', '\"')
+
+    @classmethod
+    def _normalize_translation(cls, translation: HadithTranslation) -> HadithTranslation:
+        translation.english_translation = cls._normalize_model_text(
+            translation.english_translation
+        ) or ""
+        return translation
+
+    @classmethod
+    def _normalize_fixed_texts(cls, fixed: FixedTexts) -> FixedTexts:
+        fixed.ayah_urdu = cls._normalize_model_text(fixed.ayah_urdu) or ""
+        fixed.ayah_english = cls._normalize_model_text(fixed.ayah_english) or ""
+        fixed.hadith_urdu = cls._normalize_model_text(fixed.hadith_urdu) or ""
+        fixed.hadith_english = cls._normalize_model_text(fixed.hadith_english)
+        return fixed
+
     def __init__(self, model: str = "gemini-1.5-flash", api_key: Optional[str] = None):
         """
         Initialize translation generator.
@@ -133,6 +161,7 @@ CRITICAL REQUIREMENTS:
    - Chain of transmission references
    - Any contextual notes that are part of the original text
 9. Do NOT translate modern scholarly grading/authentication unless it's part of the original Arabic
+10. Use ordinary quotation marks in the translation field. Do NOT include a literal backslash before a quote, such as `\"`.
 
 TRANSLATION APPROACH:
 1. Read the Arabic text carefully
@@ -284,7 +313,7 @@ This translation will be shared publicly, so it MUST be accurate and authentic."
                 result = self._run_with_backoff(
                     agent, prompt, f"API key {self.current_key_index + 1}/{len(self.api_keys)}"
                 )
-                translation = result.output
+                translation = self._normalize_translation(result.output)
 
                 logger.info(
                     f"AI translation generated for {log_context} "
@@ -327,7 +356,7 @@ This translation will be shared publicly, so it MUST be accurate and authentic."
                     logger.info(f"Attempting OpenRouter fallback ({or_model}) for {log_context}")
                     agent = self._create_openrouter_agent(HadithTranslation, or_model)
                     result = agent.run_sync(prompt)
-                    translation = result.output
+                    translation = self._normalize_translation(result.output)
                     logger.info(f"OpenRouter fallback succeeded ({or_model}) for {log_context} (confidence: {translation.confidence})")
                     return translation
                 except Exception as e:
@@ -354,7 +383,7 @@ This translation will be shared publicly, so it MUST be accurate and authentic."
             English translation string
         """
         result = self.generate_translation(arabic_text, urdu_translation, hadith_number)
-        return result.english_translation
+        return self._normalize_model_text(result.english_translation) or ""
 
     def fix_all_punctuation(
         self,
@@ -408,6 +437,7 @@ FOR ENGLISH TEXTS:
 4. Fix OBVIOUS spelling typos only when certain — do not rewrite or rephrase
 5. Do NOT change any wording or meaning
 6. Return the FULL text - do not cut it short even if it seems long
+7. Use ordinary quotation marks in the text. Do NOT include a literal backslash before a quote, such as `\"`.
 
 Return each corrected text in its corresponding output field. The output length should be similar to the input length."""
 
@@ -455,7 +485,7 @@ Return each corrected text in its corresponding output field. The output length 
                 result = self._run_with_backoff(
                     agent, prompt, f"API key {self.current_key_index + 1}/{len(self.api_keys)}"
                 )
-                fixed = result.output
+                fixed = self._normalize_fixed_texts(result.output)
                 logger.info("Punctuation fixed for all translations")
                 return FixedTexts(
                     ayah_urdu=_guard(ayah_urdu, fixed.ayah_urdu, "ayah_urdu"),
@@ -486,7 +516,7 @@ Return each corrected text in its corresponding output field. The output length 
                     logger.info(f"Attempting OpenRouter fallback for punctuation fixing ({or_model})")
                     agent = self._create_openrouter_agent(FixedTexts, or_model)
                     result = agent.run_sync(prompt)
-                    fixed = result.output
+                    fixed = self._normalize_fixed_texts(result.output)
                     logger.info(f"Punctuation fixed via OpenRouter fallback ({or_model})")
                     return FixedTexts(
                         ayah_urdu=_guard(ayah_urdu, fixed.ayah_urdu, "ayah_urdu"),
